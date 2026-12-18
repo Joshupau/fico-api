@@ -17,5 +17,9 @@ services:
         sync: false
       - key: MCP_AUTH_TOKEN
         sync: false
+      - key: WIDGET_URL
+        sync: false
+      - key: WIDGET_TOKEN
+        sync: false
       - key: FICO_TIMEZONE
         value: Asia/Manila

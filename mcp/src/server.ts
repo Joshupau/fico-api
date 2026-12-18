@@ -6,6 +6,7 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { timingSafeEqual } from "node:crypto";
 import { registerPlannedItems } from "./planned-items.js";
 import { registerSafeToSpend } from "./tools/safe-to-spend.js";
+import { registerWriteTools } from "./tools/write.js";
 import { valueHoldings, type Holding } from "./crypto.js";
 import { registerGoalsTools } from "./goals.js";
 import { registerWishlist } from "./wishlist.js";
@@ -19,10 +20,14 @@ const DB_PASSWORD = env("FICO_DB_PASSWORD");
 const AUTH_TOKEN = env("MCP_AUTH_TOKEN");
 const OWNER_ID = env("FICO_OWNER_ID");
 const TZ = env("FICO_TIMEZONE", "Asia/Manila");
+// Optional: both set turns on log_expense and mark_bill_paid (see tools/write.ts).
+const WIDGET_URL = env("WIDGET_URL");
+const WIDGET_TOKEN = env("WIDGET_TOKEN");
 
 if (!env("DATABASE_URL") && !(PROJECT_REF && DB_PASSWORD)) {
   throw new Error("Set DATABASE_URL, or SUPABASE_PROJECT_REF and FICO_DB_PASSWORD");
 }
+if (WIDGET_URL && !WIDGET_URL.startsWith("https://")) throw new Error("WIDGET_URL must start with https://");
 if (PROJECT_REF && !/^[a-z0-9]{20}$/.test(PROJECT_REF)) throw new Error("SUPABASE_PROJECT_REF looks wrong");
 if (!/^[A-Za-z0-9_-]{32,}$/.test(AUTH_TOKEN)) {
   throw new Error("MCP_AUTH_TOKEN is required: 32+ characters of letters, digits, - or _ (openssl rand -hex 32)");
@@ -619,6 +624,7 @@ function buildServer() {
     })
   );
 
+  if (WIDGET_URL && WIDGET_TOKEN) registerWriteTools(server, { url: WIDGET_URL, token: WIDGET_TOKEN, safe });
   registerPlannedItems(server, { query, safe, dateStr, round, today, yearEnd });
   registerGoalsTools(server, { query, safe, round });
   registerWishlist(server, { query, safe, round });

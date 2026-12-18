@@ -1,6 +1,6 @@
 # fico-mcp
 
-Read-only MCP server that lets Claude read your Fico data (wallets, transactions,
+MCP server that lets Claude read your Fico data (wallets, transactions,
 bills, budgets, debts, investments) straight from Fico's Supabase database and
 help you plan savings. It is built for Fico's real schema (the migrations in
 `../supabase/migrations`), so there is no column mapping to configure.
@@ -28,6 +28,8 @@ help you plan savings. It is built for Fico's real schema (the migrations in
 | `runway` | Move-in cost for a rented place (rent, deposit and advance months, setup costs), cash left after moving in, and how many months it lasts at baseline spending plus rent. |
 | `wishlist` | Things you want to buy from the Wishlist page: price, priority (need, want, someday), want-by date and the monthly amount to set aside, with totals. Bought items on request. |
 | `net_worth_history` | Net worth and its parts over time (daily, weekly or monthly), from the daily snapshots in `net_worth_snapshots`. |
+| `log_expense` | Writes: records one expense and takes it out of the wallet balance. Only with `WIDGET_URL` and `WIDGET_TOKEN` set. |
+| `mark_bill_paid` | Writes: marks one unpaid bill as paid in full. Only with `WIDGET_URL` and `WIDGET_TOKEN` set. |
 
 How it reads Fico's data: only `completed` transactions count (pending rows are
 future bill payments, cancelled ones never happened), income and expense come
@@ -93,7 +95,8 @@ clients that can send headers.
 
 ## Security notes
 
-- Anyone with the full connector URL can read your finances. Don't paste it anywhere else.
+- Anyone with the full connector URL can read your finances and, with the write tools on, log expenses and mark bills paid. Don't paste it anywhere else.
 - To revoke access, change `MCP_AUTH_TOKEN` on Render and re-add the connector with the new URL.
+- The write tools don't use the database login. They call the `widget` Edge Function, which can only do those two things. Remove `WIDGET_TOKEN` on Render to turn them off.
 - Every query also runs in a READ ONLY transaction with an 8 second timeout.
 - Render's free tier sleeps when idle, so the first call after a pause can take ~30 seconds.
