@@ -1,4 +1,4 @@
-// Fico chat: one turn of a saved conversation with the AI model on Groq.
+// Fico chat: one turn of a saved conversation with Claude (Anthropic API).
 //
 // - Reads the user's data only through their own session (RLS), with a few read tools.
 // - Never writes money data. A change the model wants is returned as a suggestion that the
@@ -6,6 +6,7 @@
 // - Counts each turn against a daily allowance (CHAT_DAILY_LIMIT, default 20) and gives the
 //   turn back if the model call fails. Messages and usage are written with the service role.
 // - Text from the user's records (descriptions, names) goes to the model as data only.
+import Anthropic from "npm:@anthropic-ai/sdk@1.23.0";
 import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders, jsonResponse } from "../_shared/cors.ts";
 import { supabaseAdmin } from "../_shared/supabase-admin.ts";
@@ -24,22 +25,18 @@ import {
   totalsBy,
 } from "./logic.ts";
 
-const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-// Groq retired its small Llama chat models; gpt-oss-20b is the small, cheap one with tool calls.
-const MODEL = Deno.env.get("GROQ_CHAT_MODEL") || "openai/gpt-oss-20b";
+// Claude Haiku 5.5 by default; set FICO_CHAT_MODEL (e.g. claude-opus-5-5) to switch without a code change.
+const MODEL = Deno.env.get("FICO_CHAT_MODEL") || "claude-haiku-5-5";
 const DAILY_LIMIT = Number(Deno.env.get("CHAT_DAILY_LIMIT") || 20);
 const HISTORY = 16;
 const MAX_TOOL_ROUNDS = 4;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-type Msg = {
-  role: "system" | "user" | "assistant" | "tool";
-  content: string | null;
-  tool_calls?: { id: string; type: "function"; function: { name: string; arguments: string } }[];
-  tool_call_id?: string;
-};
+// Reads ANTHROPIC_API_KEY. The SDK retries rate limits and server errors twice by itself.
+const anthropic = new Anthropic({ timeout: 30_000 });
 
-const TOOLS = [
+// Tool definitions kept in one place; converted to the Claude API shape below.
+const TOOL_DEFS = [
   {
     type: "function",
     function: {
@@ -118,6 +115,12 @@ const TOOLS = [
     },
   },
 ];
+
+const TOOLS: Anthropic.Tool[] = TOOL_DEFS.map(({ function: f }) => ({
+  name: f.name,
+  description: f.description,
+  input_schema: f.parameters as Anthropic.Tool.InputSchema,
+}));
 
 function systemPrompt(today: string): string {
   return [
@@ -260,68 +263,59 @@ async function runTool(name: string, args: Record<string, unknown>, ctx: Ctx): P
   }
 }
 
-async function callModel(messages: Msg[], withTools: boolean) {
-  const apiKey = Deno.env.get("GROQ_API_KEY");
-  if (!apiKey) throw new Error("GROQ_API_KEY is not set");
-  const res = await fetch(GROQ_URL, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: MODEL,
-      messages,
-      ...(withTools ? { tools: TOOLS, tool_choice: "auto" } : {}),
-      temperature: 0.3,
-      // gpt-oss thinks before answering and that counts toward max_tokens; keep thinking short.
-      reasoning_effort: "low",
-      max_tokens: 1200,
-    }),
-    signal: AbortSignal.timeout(25_000),
-  });
-  if (!res.ok) {
-    const body = await res.text().catch(() => "");
-    throw new Error(`Groq ${res.status}: ${body.slice(0, 300)}`);
-  }
-  return await res.json();
-}
+const textOf = (content: Anthropic.ContentBlock[]) =>
+  content.filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("").trim();
 
 /** Runs the model with tools until it answers in words. */
-async function converse(messages: Msg[], ctx: Ctx) {
+async function converse(system: string, messages: Anthropic.MessageParam[], ctx: Ctx) {
   let tokensIn = 0;
   let tokensOut = 0;
   for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+    // On the last round, tool_choice "none" makes the model answer in words with what it has.
     const lastRound = round === MAX_TOOL_ROUNDS;
-    let data;
-    try {
-      data = await callModel(messages, !lastRound);
-    } catch (e) {
-      // Small models sometimes write a malformed tool call (Groq answers 400). Try the same
-      // round once more, and if that fails too, ask for an answer in words.
-      if (!String(e).includes("Groq 400")) throw e;
-      try {
-        data = await callModel(messages, !lastRound);
-      } catch (e2) {
-        if (lastRound || !String(e2).includes("Groq 400")) throw e2;
-        data = await callModel(messages, false);
-      }
+    const res = await anthropic.messages.create({
+      model: MODEL,
+      // Thinking counts toward max_tokens; low effort keeps it short and cheap for chat.
+      max_tokens: 4000,
+      output_config: { effort: "low" },
+      system,
+      tools: TOOLS,
+      tool_choice: { type: lastRound ? "none" : "auto" },
+      messages,
+    });
+    tokensIn += (res.usage.input_tokens ?? 0) + (res.usage.cache_read_input_tokens ?? 0) +
+      (res.usage.cache_creation_input_tokens ?? 0);
+    tokensOut += res.usage.output_tokens ?? 0;
+
+    if (res.stop_reason === "refusal") {
+      return { text: "Sorry, I can't help with that one. Try asking about your money in Fico.", tokensIn, tokensOut };
     }
-    tokensIn += data.usage?.prompt_tokens ?? 0;
-    tokensOut += data.usage?.completion_tokens ?? 0;
-    const msg = data.choices?.[0]?.message as Msg | undefined;
-    if (!msg) throw new Error("Empty model reply");
-    if (!msg.tool_calls?.length) {
-      return { text: (msg.content ?? "").trim(), tokensIn, tokensOut };
+    const calls = res.content.filter((b): b is Anthropic.ToolUseBlock => b.type === "tool_use");
+    // A reply cut off mid tool call (max_tokens) can't be run; answer with whatever text came back.
+    if (res.stop_reason !== "tool_use" || calls.length === 0) {
+      return { text: textOf(res.content), tokensIn, tokensOut };
     }
-    messages.push({ role: "assistant", content: msg.content ?? null, tool_calls: msg.tool_calls });
-    for (const call of msg.tool_calls) {
+    // Send the assistant turn back unchanged (thinking blocks included), then all results in one user turn.
+    messages.push({ role: "assistant", content: res.content });
+    const results: Anthropic.ToolResultBlockParam[] = [];
+    for (const call of calls) {
       let result: unknown;
+      let isError = false;
       try {
-        const args = JSON.parse(call.function.arguments || "{}");
-        result = await runTool(call.function.name, args && typeof args === "object" ? args : {}, ctx);
+        const args = call.input && typeof call.input === "object" ? call.input as Record<string, unknown> : {};
+        result = await runTool(call.name, args, ctx);
       } catch (e) {
         result = { error: e instanceof Error ? e.message : "Tool failed" };
+        isError = true;
       }
-      messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result).slice(0, 12_000) });
+      results.push({
+        type: "tool_result",
+        tool_use_id: call.id,
+        content: JSON.stringify(result).slice(0, 12_000),
+        ...(isError ? { is_error: true } : {}),
+      });
     }
+    messages.push({ role: "user", content: results });
   }
   return { text: "", tokensIn, tokensOut };
 }
@@ -380,12 +374,14 @@ Deno.serve(async (req) => {
   try {
     const lookups = await loadLookups(db);
     const ctx: Ctx = { db, today, ...lookups, actions: [] };
-    const messages: Msg[] = [
-      { role: "system", content: systemPrompt(today) },
-      ...history.map((m) => ({ role: m.role, content: m.content })),
+    // The API wants the conversation to open with a user turn and every turn to have text.
+    const past = history.filter((m) => m.content?.trim());
+    while (past.length && past[0].role !== "user") past.shift();
+    const messages: Anthropic.MessageParam[] = [
+      ...past.map((m) => ({ role: m.role, content: m.content })),
       { role: "user", content: message },
     ];
-    reply = await converse(messages, ctx);
+    reply = await converse(systemPrompt(today), messages, ctx);
     actions = ctx.actions;
     if (!reply.text) reply.text = actions.length ? "Here's what I'd log. Check it and confirm." : "Sorry, I couldn't work that out. Try asking another way.";
   } catch (e) {
