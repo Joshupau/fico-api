@@ -1,9 +1,10 @@
 // Calls reports_top_category_today (user-context, RLS-scoped) to get
 // today's top spending category; if it already needs no AI call (no
 // spending, uncategorized, or already cached today) returns directly.
-// Otherwise calls Groq for a witty one-liner (falling back to a canned
+// Otherwise calls Claude Haiku for a witty one-liner (falling back to a canned
 // message on any failure) and writes it to finance_agent_cache via the
 // service-role client — the one write path for that table.
+import Anthropic from "npm:@anthropic-ai/sdk@1.23.0";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders, jsonResponse } from "../_shared/cors.ts";
 import { supabaseAdmin } from "../_shared/supabase-admin.ts";
@@ -86,7 +87,7 @@ async function generateAIInsight(
   percentageOfDay: number,
   descriptions?: string[],
 ): Promise<string> {
-  const apiKey = Deno.env.get("GROQ_API_KEY");
+  const apiKey = Deno.env.get("ANTHROPIC_API_KEY");
   if (!apiKey) return getFallbackInsight(categoryName, amount, transactionCount, percentageOfDay);
 
   try {
@@ -114,27 +115,19 @@ Example format: "🎮 Gaming legend unlocked - weekend vibes activated!"
 
 Generate ONLY the insight, no explanations.`;
 
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-      method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({
-        // mixtral-8x7b-32768 was retired by Groq; same small model as Fico chat.
-        model: Deno.env.get("GROQ_CHAT_MODEL") || "openai/gpt-oss-20b",
-        messages: [{ role: "user", content: prompt }],
-        reasoning_effort: "low",
-        max_tokens: 300,
-        temperature: 0.8,
-      }),
-      signal: AbortSignal.timeout(10_000),
+    // A one-liner needs no thinking; turning it off keeps it fast and cheap.
+    const res = await new Anthropic({ apiKey, timeout: 10_000, maxRetries: 1 }).messages.create({
+      model: Deno.env.get("FICO_INSIGHT_MODEL") || "claude-haiku-5-5",
+      max_tokens: 200,
+      thinking: { type: "disabled" },
+      output_config: { effort: "low" },
+      messages: [{ role: "user", content: prompt }],
     });
-
-    if (!response.ok) return getFallbackInsight(categoryName, amount, transactionCount, percentageOfDay);
-
-    const data = await response.json();
-    const insight = data.choices?.[0]?.message?.content?.trim();
+    const insight = res.stop_reason === "refusal" ? "" : res.content
+      .filter((b): b is Anthropic.TextBlock => b.type === "text").map((b) => b.text).join("").trim();
     return insight || getFallbackInsight(categoryName, amount, transactionCount, percentageOfDay);
   } catch (err) {
-    console.error("Groq call failed:", err);
+    console.error("Claude call failed:", err instanceof Error ? err.message : err);
     return getFallbackInsight(categoryName, amount, transactionCount, percentageOfDay);
   }
 }

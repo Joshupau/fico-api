@@ -42,7 +42,7 @@ manual steps before this becomes a working backend:
 
 5. **Set Edge Function secrets**:
    ```
-   npx supabase secrets set GROQ_API_KEY=<value> STAFF_JWT_SECRET=<a-long-random-string>
+   npx supabase secrets set ANTHROPIC_API_KEY=<value> STAFF_JWT_SECRET=<a-long-random-string>
    ```
    `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` are injected automatically at runtime — do not
    set them yourself.
