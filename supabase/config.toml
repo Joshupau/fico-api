@@ -448,3 +448,6 @@ verify_jwt = false
 # Checks its own WIDGET_TOKEN.
 [functions.widget]
 verify_jwt = false
+
+[functions.fico-chat]
+verify_jwt = true
