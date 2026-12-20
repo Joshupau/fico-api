@@ -1,15 +1,18 @@
-// API for the iPhone Home Screen widget (Scriptable). One owner, one secret token.
+// API for the iPhone Home Screen widget (Scriptable) and the MCP write tools. One owner, one secret token.
 //
 // POST { "action": "summary" }                                  safe to spend and next bills
 // POST { "action": "options" }                                  wallets and categories to pick from
 // POST { "action": "add_expense", opId, amount, walletId, categoryId?, description? }
+// POST { "action": "add_entry", opId, type, amount, walletId, toWalletId?, categoryId?, description?, date?, serviceFee? }
+// POST { "action": "undo_entry", id }                           only entries made through this API, 7 days
 // POST { "action": "pay_bill", billId }
 //
 // Header: Authorization: Bearer <WIDGET_TOKEN>
 // Secrets: WIDGET_TOKEN (32+ characters), WIDGET_OWNER_ID (your Fico user id),
-//          WIDGET_MAX_EXPENSE (optional, largest single expense, default 20000).
+//          WIDGET_MAX_EXPENSE (optional, largest single expense, default 20000),
+//          WIDGET_MAX_OTHER (optional, largest single income or transfer, default 200000).
 //
-// The token can only do these four things. Deploy with verify_jwt = false (see config.toml).
+// The token can only do these things. Deploy with verify_jwt = false (see config.toml).
 import { supabaseAdmin } from "../_shared/supabase-admin.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -67,6 +70,33 @@ Deno.serve(async (req) => {
       args = { ...args, p_op_id: opId, p_amount: amount, p_wallet_id: walletId, p_category_id: categoryId, p_description: description };
       break;
     }
+    case "add_entry": {
+      const { opId, type, amount, walletId, toWalletId = null, categoryId = null, description = null, date = null, serviceFee = 0 } = body;
+      if (!["income", "expense", "transfer"].includes(type)) return reply({ error: "Bad type" }, 400);
+      if (!UUID.test(opId) || !UUID.test(walletId)) return reply({ error: "Bad id" }, 400);
+      if ([toWalletId, categoryId].some((id) => id !== null && !UUID.test(id))) return reply({ error: "Bad id" }, 400);
+      if (typeof amount !== "number" || !(amount > 0)) return reply({ error: "Enter an amount above zero" }, 400);
+      if (typeof serviceFee !== "number" || !(serviceFee >= 0)) return reply({ error: "Bad service fee" }, 400);
+      const max = type === "expense"
+        ? Number(Deno.env.get("WIDGET_MAX_EXPENSE") ?? 20000)
+        : Number(Deno.env.get("WIDGET_MAX_OTHER") ?? 200000);
+      if (amount + serviceFee > max) return reply({ error: `The limit here is ₱${max} for one ${type}. Use Fico for this one.` }, 400);
+      if (description !== null && typeof description !== "string") return reply({ error: "Bad note" }, 400);
+      if (date !== null && (!/^\d{4}-\d{2}-\d{2}$/.test(date) || new Date(date + "T00:00:00Z").toJSON()?.slice(0, 10) !== date)) {
+        return reply({ error: "Use a real date, YYYY-MM-DD" }, 400);
+      }
+      fn = "widget_add_entry";
+      args = {
+        ...args, p_op_id: opId, p_type: type, p_amount: amount, p_wallet_id: walletId, p_to_wallet_id: toWalletId,
+        p_category_id: categoryId, p_description: description, p_date: date, p_service_fee: serviceFee,
+      };
+      break;
+    }
+    case "undo_entry":
+      if (!UUID.test(body.id)) return reply({ error: "Bad id" }, 400);
+      fn = "widget_undo_entry";
+      args = { ...args, p_id: body.id };
+      break;
     case "pay_bill":
       if (!UUID.test(body.billId)) return reply({ error: "Bad id" }, 400);
       fn = "widget_pay_bill";
