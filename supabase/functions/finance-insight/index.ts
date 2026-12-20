@@ -108,6 +108,7 @@ Requirements:
 - Keep it under 10 words after emoji
 - Be specific to the category and amount
 - Sound like you're cheering them on
+- Amounts are Philippine pesos: write ₱, never $
 
 Example format: "🎮 Gaming legend unlocked - weekend vibes activated!"
 
@@ -118,9 +119,10 @@ Generate ONLY the insight, no explanations.`;
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
         // mixtral-8x7b-32768 was retired by Groq; same small model as Fico chat.
-        model: Deno.env.get("GROQ_CHAT_MODEL") || "llama-3.1-8b-instant",
+        model: Deno.env.get("GROQ_CHAT_MODEL") || "openai/gpt-oss-20b",
         messages: [{ role: "user", content: prompt }],
-        max_tokens: 100,
+        reasoning_effort: "low",
+        max_tokens: 300,
         temperature: 0.8,
       }),
       signal: AbortSignal.timeout(10_000),
