@@ -25,7 +25,8 @@ import {
 } from "./logic.ts";
 
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
-const MODEL = Deno.env.get("GROQ_CHAT_MODEL") || "llama-3.1-8b-instant";
+// Groq retired its small Llama chat models; gpt-oss-20b is the small, cheap one with tool calls.
+const MODEL = Deno.env.get("GROQ_CHAT_MODEL") || "openai/gpt-oss-20b";
 const DAILY_LIMIT = Number(Deno.env.get("CHAT_DAILY_LIMIT") || 20);
 const HISTORY = 16;
 const MAX_TOOL_ROUNDS = 4;
@@ -270,7 +271,9 @@ async function callModel(messages: Msg[], withTools: boolean) {
       messages,
       ...(withTools ? { tools: TOOLS, tool_choice: "auto" } : {}),
       temperature: 0.3,
-      max_tokens: 700,
+      // gpt-oss thinks before answering and that counts toward max_tokens; keep thinking short.
+      reasoning_effort: "low",
+      max_tokens: 1200,
     }),
     signal: AbortSignal.timeout(25_000),
   });
