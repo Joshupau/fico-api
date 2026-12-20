@@ -97,7 +97,7 @@ async function generateAIInsight(
     const prompt = `You are a funny, uplifting financial assistant. Generate a SHORT (1 sentence max), witty spending insight for a user.
 
 Category: ${categoryName}
-Amount: $${amount}
+Amount: ₱${amount}
 Transactions: ${transactionCount}
 % of Day's Spending: ${percentageOfDay.toFixed(1)}%${descriptionContext}
 
@@ -117,11 +117,13 @@ Generate ONLY the insight, no explanations.`;
       method: "POST",
       headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: "mixtral-8x7b-32768",
+        // mixtral-8x7b-32768 was retired by Groq; same small model as Fico chat.
+        model: Deno.env.get("GROQ_CHAT_MODEL") || "llama-3.1-8b-instant",
         messages: [{ role: "user", content: prompt }],
         max_tokens: 100,
         temperature: 0.8,
       }),
+      signal: AbortSignal.timeout(10_000),
     });
 
     if (!response.ok) return getFallbackInsight(categoryName, amount, transactionCount, percentageOfDay);
