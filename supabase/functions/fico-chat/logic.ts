@@ -20,17 +20,34 @@ export type ProposedTransaction = {
 export const MAX_MESSAGE = 2000;
 export const MAX_AMOUNT = 10_000_000;
 
-const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+// Letters and digits of any script count; everything else separates words.
+const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
 
-/** Exact name first, then a single name that contains the query (or the query contains it). */
+/**
+ * Exact name first. Otherwise a single name where every query word starts one of its words
+ * ("bank sav" fits "Test Bank Savings"), or whose words all appear in the query
+ * ("pocket cash wallet" fits "Pocket Cash"). Whole words only, so "tax" never fits "taxi"
+ * the other way round, and names with no letters or digits never match.
+ */
 export function matchByName<T extends Named>(items: T[], query: string | null | undefined): T | null {
   if (!query) return null;
   const q = norm(query);
   if (!q) return null;
-  const exact = items.filter((i) => norm(i.name) === q);
-  if (exact.length >= 1) return exact[0];
-  const loose = items.filter((i) => norm(i.name).includes(q) || q.includes(norm(i.name)));
-  return loose.length === 1 ? loose[0] : null;
+  const named = items.map((item) => ({ item, n: norm(item.name) })).filter((x) => x.n);
+  const exact = named.filter((x) => x.n === q);
+  if (exact.length >= 1) return exact[0].item;
+  const qWords = q.split(" ");
+  const loose = named.filter(({ n }) => {
+    const words = n.split(" ");
+    return qWords.every((w) => words.some((nw) => nw.startsWith(w))) || words.every((nw) => qWords.includes(nw));
+  });
+  return loose.length === 1 ? loose[0].item : null;
+}
+
+/** Cuts to at most max characters without splitting an emoji or other surrogate pair. */
+export function clip(s: string, max: number): string {
+  if (s.length <= max) return s;
+  return Array.from(s.slice(0, max + 1)).reduce((out, ch) => (out.length + ch.length <= max ? out + ch : out), "");
 }
 
 export const toCents = (n: unknown) => Math.round(Number(n ?? 0) * 100);
@@ -46,12 +63,29 @@ export function totalsBy<T>(rows: T[], key: (r: T) => string, amount: (r: T) => 
 }
 
 export function isDate(s: unknown): s is string {
-  return typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(`${s}T00:00:00Z`));
+  if (typeof s !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  // Date.parse rolls 2026-11-31 over to Dec 1, so check the day survives the round trip.
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
 }
 
 /** Today's date in Manila as YYYY-MM-DD. */
 export function manilaToday(now = new Date()): string {
   return new Date(now.getTime() + 8 * 3600_000).toISOString().slice(0, 10);
+}
+
+/** The Manila calendar date of a stored value: timestamps are converted, plain dates kept. */
+export function manilaDate(value: unknown): string {
+  if (value == null || value === "") return "";
+  const s = String(value);
+  if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
+  const t = Date.parse(s);
+  return Number.isNaN(t) ? s.slice(0, 10) : manilaToday(new Date(t));
+}
+
+/** YYYY-MM-DD plus n days, done on the calendar date itself. */
+export function addDays(day: string, n: number): string {
+  return new Date(Date.parse(`${day}T00:00:00Z`) + n * 86400_000).toISOString().slice(0, 10);
 }
 
 /**
@@ -86,7 +120,7 @@ export function buildProposal(
     ? null
     : matchByName(categories.filter((c) => !c.type || c.type === type), args.category as string);
   const date = isDate(args.date) && (args.date as string) <= today ? (args.date as string) : today;
-  const description = String(args.description ?? "").trim().slice(0, 200);
+  const description = clip(String(args.description ?? "").trim(), 200);
   return {
     ok: true,
     action: {
@@ -108,5 +142,5 @@ export function buildProposal(
 /** A short thread title from the first message. */
 export function titleFrom(message: string): string {
   const t = message.replace(/\s+/g, " ").trim();
-  return (t.length > 60 ? `${t.slice(0, 57)}...` : t) || "New chat";
+  return (t.length > 60 ? `${clip(t, 57)}...` : t) || "New chat";
 }

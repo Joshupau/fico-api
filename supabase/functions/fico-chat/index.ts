@@ -10,8 +10,11 @@ import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supa
 import { corsHeaders, jsonResponse } from "../_shared/cors.ts";
 import { supabaseAdmin } from "../_shared/supabase-admin.ts";
 import {
+  addDays,
   buildProposal,
+  clip,
   isDate,
+  manilaDate,
   manilaToday,
   matchByName,
   MAX_MESSAGE,
@@ -186,7 +189,7 @@ async function runTool(name: string, args: Record<string, unknown>, ctx: Ctx): P
       const { data, error } = await q;
       if (error) throw error;
       return (data ?? []).map((t) => ({
-        date: String(t.date).slice(0, 10),
+        date: manilaDate(t.date),
         type: t.type,
         amount: Number(t.amount),
         category: nameOf(ctx.categories, t.category_id),
@@ -208,15 +211,17 @@ async function runTool(name: string, args: Record<string, unknown>, ctx: Ctx): P
     }
     case "upcoming_bills": {
       const days = Math.min(Math.max(Number(args.days) || 14, 1), 60);
-      const until = new Date(Date.parse(`${ctx.today}T00:00:00+08:00`) + days * 86400_000).toISOString();
+      const until = addDays(ctx.today, days);
+      // due_date is what the app shows and what paying a bill moves forward; next_due_date is
+      // not kept up to date, so it is not used here.
       const { data, error } = await ctx.db.from("bills")
-        .select("name, type, amount, paid_amount, due_date, next_due_date, payment_status")
+        .select("name, type, amount, paid_amount, due_date, payment_status")
         .eq("status", "active").not("payment_status", "in", "(paid,received)")
         .limit(200);
       if (error) throw error;
       return (data ?? [])
-        .map((b) => ({ ...b, due: String(b.next_due_date ?? b.due_date ?? "").slice(0, 10) }))
-        .filter((b) => b.due && b.due <= until.slice(0, 10))
+        .map((b) => ({ ...b, due: manilaDate(b.due_date) }))
+        .filter((b) => b.due && b.due <= until)
         .sort((a, b) => a.due.localeCompare(b.due))
         .map((b) => ({
           name: b.name,
@@ -239,7 +244,7 @@ async function runTool(name: string, args: Record<string, unknown>, ctx: Ctx): P
         remaining: Number(b.remaining),
         percent_used: Math.round(Number(b.percentage_spent ?? 0)),
         period: b.period,
-        ends: String(b.end_date ?? "").slice(0, 10),
+        ends: manilaDate(b.end_date),
       }));
     }
     case "propose_transaction": {
@@ -286,9 +291,15 @@ async function converse(messages: Msg[], ctx: Ctx) {
     try {
       data = await callModel(messages, !lastRound);
     } catch (e) {
-      // Small models sometimes write a malformed tool call (Groq answers 400). Try once in words.
-      if (round === 0 || !String(e).includes("Groq 400")) throw e;
-      data = await callModel(messages, false);
+      // Small models sometimes write a malformed tool call (Groq answers 400). Try the same
+      // round once more, and if that fails too, ask for an answer in words.
+      if (!String(e).includes("Groq 400")) throw e;
+      try {
+        data = await callModel(messages, !lastRound);
+      } catch (e2) {
+        if (lastRound || !String(e2).includes("Groq 400")) throw e2;
+        data = await callModel(messages, false);
+      }
     }
     tokensIn += data.usage?.prompt_tokens ?? 0;
     tokensOut += data.usage?.completion_tokens ?? 0;
@@ -335,6 +346,12 @@ Deno.serve(async (req) => {
 
   const admin = supabaseAdmin();
 
+  // Suspended or deactivated accounts are locked out by RLS everywhere else; match that here,
+  // since this function writes with the service role.
+  const { data: profile } = await admin.from("profiles").select("status").eq("id", uid).maybeSingle();
+  if (profile?.status !== "active") return jsonResponse({ error: "This account can't use Fico chat." }, 403);
+  const refund = () => admin.rpc("ai_chat_count", { p_owner: uid, p_delta: -1, p_limit: DAILY_LIMIT });
+
   let history: { role: "user" | "assistant"; content: string }[] = [];
   if (threadId) {
     const { data: thread } = await admin.from("chat_threads").select("id").eq("id", threadId).eq("owner_id", uid).maybeSingle();
@@ -370,7 +387,7 @@ Deno.serve(async (req) => {
     if (!reply.text) reply.text = actions.length ? "Here's what I'd log. Check it and confirm." : "Sorry, I couldn't work that out. Try asking another way.";
   } catch (e) {
     console.error("fico-chat model:", e instanceof Error ? e.message : e);
-    await admin.rpc("ai_chat_count", { p_owner: uid, p_delta: -1, p_limit: DAILY_LIMIT });
+    await refund();
     return jsonResponse({ error: "Fico couldn't answer just now. This one didn't count; try again." }, 502);
   }
 
@@ -382,7 +399,8 @@ Deno.serve(async (req) => {
     const { data: created, error } = await admin.from("chat_threads").insert({ owner_id: uid, title }).select("id").single();
     if (error) {
       console.error("fico-chat thread:", error.message);
-      return jsonResponse({ error: "Couldn't save the chat." }, 500);
+      await refund();
+      return jsonResponse({ error: "Couldn't save the chat. This one didn't count; try again." }, 500);
     }
     tid = created.id;
   } else {
@@ -393,20 +411,24 @@ Deno.serve(async (req) => {
   const { data: saved, error: saveErr } = await admin.from("chat_messages").insert([
     { thread_id: tid, owner_id: uid, role: "user", content: message, created_at: new Date(now).toISOString() },
     {
-      thread_id: tid, owner_id: uid, role: "assistant", content: reply.text.slice(0, 8000),
+      thread_id: tid, owner_id: uid, role: "assistant", content: clip(reply.text, 8000),
       actions: actions.length ? actions : null, created_at: new Date(now + 1).toISOString(),
     },
   ]).select("id, role, content, actions, created_at");
-  if (saveErr) console.error("fico-chat save:", saveErr.message);
   await admin.rpc("ai_chat_tokens", { p_owner: uid, p_in: reply.tokensIn, p_out: reply.tokensOut });
-
-  const assistant = saved?.find((m) => m.role === "assistant") ?? {
-    id: crypto.randomUUID(), role: "assistant", content: reply.text, actions, created_at: new Date().toISOString(),
-  };
+  const userRow = saved?.find((m) => m.role === "user");
+  const assistant = saved?.find((m) => m.role === "assistant");
+  if (saveErr || !userRow || !assistant) {
+    // Don't show an answer that would vanish on the next refresh, and don't charge for it.
+    console.error("fico-chat save:", saveErr?.message ?? "rows missing");
+    if (!threadId) await admin.from("chat_threads").delete().eq("id", tid);
+    await refund();
+    return jsonResponse({ error: "Couldn't save the chat. This one didn't count; try again." }, 500);
+  }
   return jsonResponse({
     thread_id: tid,
     title,
-    user_message_id: saved?.find((m) => m.role === "user")?.id ?? null,
+    user_message_id: userRow.id,
     message: assistant,
     usage: { used: quota.used, limit: DAILY_LIMIT },
   });

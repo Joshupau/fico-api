@@ -1,5 +1,5 @@
 // Run from the fico app folder: npx tsx ../fico-api/supabase/functions/fico-chat/logic.test.ts
-import { buildProposal, manilaToday, matchByName, titleFrom, totalsBy } from "./logic.ts";
+import { addDays, buildProposal, clip, isDate, manilaDate, manilaToday, matchByName, titleFrom, totalsBy } from "./logic.ts";
 
 let failures = 0;
 const check = (label: string, ok: boolean, extra?: unknown) => {
@@ -57,6 +57,18 @@ check("transfer without destination refused", !buildProposal({ type: "transfer",
 
 check("Manila date rolls over at 16:00 UTC", manilaToday(new Date("2026-12-20T16:30:00Z")) === "2026-12-21");
 check("title shortened", titleFrom("x".repeat(100)).length === 60 && titleFrom("  hi  there ") === "hi there");
+
+check("names with no letters never match", matchByName([{ id: "e", name: "💵" }, { id: "b", name: "BDO" }], "cash") === null);
+check("whole words: tax does not fit taxi", matchByName([{ id: "t", name: "Tax" }, { id: "x", name: "Taxi" }], "taxi")?.id === "x"
+  && matchByName([{ id: "t", name: "Tax" }], "taxi fare") === null);
+check("longer query containing a name", matchByName(wallets, "pocket cash wallet")?.id === "w2");
+check("non-English names match", matchByName([{ id: "k", name: "Kape ☕" }, { id: "p", name: "Pamasahe" }], "kape")?.id === "k");
+check("impossible dates rejected", !isDate("2026-11-31") && !isDate("2026-02-30") && isDate("2028-02-29") && isDate("2026-12-20"));
+check("timestamps read as Manila dates", manilaDate("2026-12-19T22:30:00+00:00") === "2026-12-20" && manilaDate("2026-12-20") === "2026-12-20" && manilaDate(null) === "");
+check("addDays on the calendar", addDays("2026-12-20", 1) === "2026-12-21" && addDays("2026-12-31", 14) === "2027-01-14");
+const emojiTitle = titleFrom("a".repeat(56) + "🍔" + "b".repeat(20));
+check("titles never split an emoji", !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])/.test(emojiTitle) && emojiTitle.length <= 60);
+check("clip keeps whole characters", clip("ab🍔", 3) === "ab" && clip("ab🍔", 4) === "ab🍔" && clip("hello", 10) === "hello");
 
 console.log(failures ? `\n${failures} FAIL` : "\nall fico-chat logic checks passed");
 if (failures) throw new Error(`${failures} failed`);
