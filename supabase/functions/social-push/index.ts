@@ -6,9 +6,13 @@
 // muted and blocked people, and anyone with Fico open.
 //
 // Secrets (same as bill-reminders): VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY, VAPID_SUBJECT, CRON_SECRET.
+//
+// Self-contained (no ../_shared imports) so it can also be pasted into the dashboard editor.
 import webpush from "npm:web-push@3";
-import { corsHeaders, jsonResponse } from "../_shared/cors.ts";
-import { supabaseAdmin } from "../_shared/supabase-admin.ts";
+import { createClient } from "npm:@supabase/supabase-js@2";
+
+const jsonResponse = (body: unknown, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 
 webpush.setVapidDetails(
   Deno.env.get("VAPID_SUBJECT") ?? "mailto:admin@example.com",
@@ -19,7 +23,6 @@ webpush.setVapidDetails(
 const text = (v: unknown, max: number, fallback = "") => (typeof v === "string" && v.trim() ? v.trim().slice(0, max) : fallback);
 
 Deno.serve(async (req) => {
-  if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.headers.get("x-cron-secret") !== Deno.env.get("CRON_SECRET")) {
     return jsonResponse({ error: "Forbidden" }, 403);
   }
@@ -37,7 +40,9 @@ Deno.serve(async (req) => {
     tag,
   });
 
-  const db = supabaseAdmin();
+  const db = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+    auth: { autoRefreshToken: false, persistSession: false },
+  });
   const { data: subs, error } = await db.from("push_subscriptions").select("*").in("owner_id", recipients);
   if (error) return jsonResponse({ error: error.message }, 500);
 
