@@ -142,10 +142,11 @@ const nextJanuary = () => `${Number(today().slice(0, 4)) + 1}-01-01`;
 const yearEnd = () => `${today().slice(0, 4)}-12-31`;
 const dayBefore = (date: string) => new Date(Date.parse(date) - 86400000).toISOString().slice(0, 10);
 
-function addFrequency(date: string, freq: string): string {
+// `every`: a daily bill can repeat every N days (bills.recurring_interval_days).
+function addFrequency(date: string, freq: string, every?: number | null): string {
   const [y, m, d] = date.split("-").map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
-  if (freq === "daily") dt.setUTCDate(dt.getUTCDate() + 1);
+  if (freq === "daily") dt.setUTCDate(dt.getUTCDate() + (every || 1));
   else if (freq === "weekly") dt.setUTCDate(dt.getUTCDate() + 7);
   else if (freq === "biweekly") dt.setUTCDate(dt.getUTCDate() + 14);
   else if (freq === "yearly") dt.setUTCFullYear(dt.getUTCFullYear() + 1);
@@ -184,7 +185,8 @@ async function scheduled(until: string) {
   const rows = await query(
     `SELECT b.name, b.type::text AS type, b.amount, COALESCE(b.paid_amount, 0) AS paid_amount,
             (b.due_date AT TIME ZONE $2)::date AS due_date, b.is_recurring,
-            b.recurring_frequency::text AS frequency, b.payment_status::text AS payment_status,
+            b.recurring_frequency::text AS frequency, b.recurring_interval_days AS every_days,
+            b.payment_status::text AS payment_status,
             c.name AS category, w.name AS wallet,
             pw.name AS pays_credit_card, b.obligation_id IS NOT NULL AS is_debt_installment
      FROM public.bills b
@@ -216,7 +218,7 @@ async function scheduled(until: string) {
         debt_installment: b.is_debt_installment || undefined,
       });
       if (!b.is_recurring || !b.frequency) break;
-      due = addFrequency(due, b.frequency);
+      due = addFrequency(due, b.frequency, b.every_days);
       amount = round(b.amount);
     }
   }
@@ -474,6 +476,7 @@ function buildServer() {
       const recurring = await query(
         `SELECT DISTINCT ON (COALESCE(b.parent_bill_id, b.id))
                 b.name, b.type::text AS type, b.amount, b.recurring_frequency::text AS frequency,
+                CASE WHEN b.recurring_frequency = 'daily' THEN b.recurring_interval_days END AS every_days,
                 c.name AS category, b.pays_wallet_id IS NOT NULL AS credit_card_payment
          FROM public.bills b LEFT JOIN public.categories c ON c.id = b.category_id
          WHERE b.owner_id = $1 AND b.status = 'active' AND b.is_recurring
@@ -481,7 +484,7 @@ function buildServer() {
       );
       const rec = recurring.map((r) => ({
         ...r,
-        per_month: round(r.amount * (PER_MONTH[r.frequency] ?? 1)),
+        per_month: round((r.amount * (PER_MONTH[r.frequency] ?? 1)) / (r.every_days || 1)),
       }));
       const perMonth = (f: (r: any) => boolean) => round(rec.filter(f).reduce((s, r) => s + r.per_month, 0));
       return {
