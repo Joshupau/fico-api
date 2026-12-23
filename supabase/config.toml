@@ -442,6 +442,9 @@ verify_jwt = false
 [functions.spending-digest]
 verify_jwt = false
 
+[functions.social-push]
+verify_jwt = false
+
 [functions.crypto-prices]
 verify_jwt = false
 
